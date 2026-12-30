@@ -2403,15 +2403,14 @@
 .ig__post-media--natural img,
 .ig__post-media--natural video {
   display: block;
-  width: auto;
+  /* Reserve the final displayed shape even while the image is loading. */
+  width: min(100%, var(--media-width-vh, 49.6vh), var(--media-width-px, 448px));
   max-width: 100%;
   height: auto;
-  /* Real creative comes in whatever aspect ratio it was shot in — some of
-     it is far taller than 4:5. Capping height and letting width shrink to
-     match (rather than forcing width:100% and letting height run away)
-     keeps a single post inside the viewport instead of one image forcing
-     a scroll before you've seen the whole thing. */
+  aspect-ratio: var(--media-ratio, 4 / 5);
   max-height: min(62vh, 560px);
+  object-fit: contain;
+  background: #15151a;
   margin: 0 auto;
   box-shadow: 0 14px 34px -18px rgba(0, 0, 0, 0.85);
 }
@@ -2666,3 +2665,4 @@
     animation: none;
   }
 }
+
