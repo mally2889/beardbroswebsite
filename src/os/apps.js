@@ -6,6 +6,7 @@ import { caseStudies } from '../data/case-studies.js';
 import { journal } from '../data/journal.js';
 import { reelsByProject } from '../data/reels.js';
 import { mediaByProject } from '../data/portfolio-media.js';
+import portfolioMediaMeta from '../data/portfolio-media-meta.json';
 import { testimonials } from '../data/testimonials.js';
 import { agencyNotes } from '../data/agency-notes.js';
 import { websites } from '../data/websites.js';
@@ -31,44 +32,43 @@ import '../styles/phone-os-apps.css';
 const esc = (s) =>
   String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
-/*
- * `preload="metadata"` only promises duration/dimensions, not a painted
- * frame — plenty of browsers (Safari especially) leave a bare <video> fully
- * black until it's actually played. Every clip in the OS (feed, "from the
- * shoot" grid, Safari's project slider) gets a real poster instead: seek a
- * hair into the file to force that frame to decode, then snapshot it onto
- * a canvas. Idempotent and safe to call more than once per element.
- */
-const capturePoster = (video) => {
-  if (video.dataset.posterWired) return;
-  video.dataset.posterWired = '1';
-  const grab = () => {
-    try {
-      const c = document.createElement('canvas');
-      c.width = video.videoWidth || 640;
-      c.height = video.videoHeight || 640;
-      c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
-      video.poster = c.toDataURL('image/jpeg', 0.72);
-    } catch {
-      /* frame not decoded yet, or a canvas taint — leave it posterless */
-    }
-  };
-  /* Even at readyState HAVE_ENOUGH_DATA, a video that's never been played
-     or seeked hasn't necessarily decoded/presented any frame yet — a lot of
-     clips open on a black fade-in, so grabbing frame 0 as-is often just
-     captures genuine black. Explicitly seeking forces that specific frame
-     to decode before the canvas reads it. */
-  const seekAndGrab = () => {
-    video.addEventListener('seeked', grab, { once: true });
-    try {
-      video.currentTime = Math.min(0.3, (video.duration || 0.6) / 2);
-    } catch {
-      video.removeEventListener('seeked', grab);
-      grab();
-    }
-  };
-  if (video.readyState >= 1) seekAndGrab();
-  else video.addEventListener('loadedmetadata', seekAndGrab, { once: true });
+/* Build-time metadata reserves the real shape before a byte of media arrives.
+ * Posters are small frames from the original assets; attach them near the
+ * viewport, but defer the large video file until it is actually visible. */
+const dimensions = (src) => {
+  const m = portfolioMediaMeta[src];
+  return m ? ` width="${m.width}" height="${m.height}"` : '';
+};
+const feedDimensions = (src, kind) => {
+  const m = portfolioMediaMeta[src];
+  const ratio = m ? m.width / m.height : kind === 'video' ? 9 / 16 : 4 / 5;
+  return `${dimensions(src)} style="--media-ratio:${ratio};--media-width-vh:${62 * ratio}vh;--media-width-px:${560 * ratio}px"`;
+};
+const videoAttributes = (src, includeDimensions = true) => {
+  const m = portfolioMediaMeta[src];
+  return `data-src="${esc(src)}"${m?.poster ? ` data-poster="${esc(m.poster)}"` : ''}${includeDimensions ? dimensions(src) : ''} preload="none"`;
+};
+const preparePoster = (video) => {
+  if (!video.poster && video.dataset.poster) video.poster = video.dataset.poster;
+};
+const loadVideo = (video) => {
+  preparePoster(video);
+  if (!video.getAttribute('src') && video.dataset.src) {
+    video.preload = 'metadata';
+    video.src = video.dataset.src;
+  }
+};
+const warmPosters = (videos, root, horizontal = false) => {
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach(({ target, isIntersecting }) => {
+      if (isIntersecting) {
+        preparePoster(target);
+        observer.unobserve(target);
+      }
+    });
+  }, { root, rootMargin: horizontal ? '0px 100% 0px 100%' : '500px 0px' });
+  videos.forEach((v) => observer.observe(v));
+  return observer;
 };
 
 const svg = (path, w = 1.9) =>
@@ -633,7 +633,7 @@ const websitePage = (w) => `
 const pjSlide = (s, i) =>
   s.kind === 'video'
     ? `<div class="pj__slide">
-         <video data-autoplay src="${esc(s.src)}" muted loop playsinline preload="metadata"></video>
+         <video data-autoplay ${videoAttributes(s.src)} muted loop playsinline></video>
          <button type="button" class="pj__slide-mute" data-pj-mute aria-pressed="true" aria-label="Unmute">${ICON_SPEAKER_MUTED}</button>
        </div>`
     : `<div class="pj__slide"><img src="${esc(s.src)}" alt="" loading="${i === 0 ? 'eager' : 'lazy'}" decoding="async" /></div>`;
@@ -671,7 +671,7 @@ function wireSlider(root) {
   const track = root.querySelector('[data-pj-track]');
   if (!track) return;
   const vids = [...track.querySelectorAll('video')];
-  vids.forEach(capturePoster);
+  if (vids.length) warmPosters(vids, track, true);
   const dots = [...root.querySelectorAll('[data-pj-dots] span')];
   const count = root.querySelector('[data-pj-count]');
   const total = track.children.length;
@@ -694,7 +694,7 @@ function wireSlider(root) {
     const io = new IntersectionObserver(
       (entries) => {
         entries.forEach((en) => {
-          if (en.isIntersecting) en.target.play().catch(() => {});
+          if (en.isIntersecting) { loadVideo(en.target); en.target.play().catch(() => {}); }
           else en.target.pause();
         });
       },
@@ -1591,7 +1591,7 @@ const profileView = () => `
  */
 const nativeTile = (kind, src) =>
   kind === 'video'
-    ? `<div class="ig__native-tile"><video src="${esc(src)}" controls preload="metadata" playsinline></video></div>`
+    ? `<div class="ig__native-tile"><video ${videoAttributes(src)} controls playsinline></video></div>`
     : `<div class="ig__native-tile"><img src="${esc(src)}" alt="" loading="lazy" decoding="async" /></div>`;
 
 const projectReels = (slug) => {
@@ -1634,12 +1634,12 @@ const projectPosts = (p) => {
 const hFeedMedia = (kind, src) =>
   kind === 'video'
     ? `<div class="ig__post-media ig__post-media--natural">
-         <video class="ig__hpost-vid" data-autoplay data-ig-dbl src="${esc(src)}" muted loop playsinline preload="metadata"></video>
+         <video class="ig__hpost-vid" data-autoplay data-ig-dbl ${videoAttributes(src, false)} ${feedDimensions(src, kind)} muted loop playsinline></video>
          <button type="button" class="ig__hpost-mute" data-hpost-mute aria-pressed="true" aria-label="Unmute">${ICON_SPEAKER_MUTED}</button>
          <span class="ig__heart-burst" data-ig-burst aria-hidden="true">${ICON_HEART}</span>
        </div>`
     : `<div class="ig__post-media ig__post-media--natural">
-         <img class="ig__hpost-img" data-ig-dbl src="${esc(src)}" alt="" loading="lazy" decoding="async" />
+         <img class="ig__hpost-img" data-ig-dbl src="${esc(src)}" ${feedDimensions(src, kind)} alt="" loading="lazy" decoding="async" />
          <span class="ig__heart-burst" data-ig-burst aria-hidden="true">${ICON_HEART}</span>
        </div>`;
 
@@ -1753,31 +1753,24 @@ const feed = {
     let origin = 'grid';
     let originSlug = null;
 
-    /* Videos only autoplay once scrolled into view — same idea as a real
-       feed, and it means a hundred-odd posts don't all fight for decode
-       bandwidth at once. The same observer also lazily grabs every video's
-       poster frame the first time it scrolls into view (rather than all at
-       once on paint — the unrolled home feed alone can hold 60-odd clips)
-       and, for the "from the shoot" grid videos a viewer pressed play on
-       manually, pauses them once they scroll back out. Rebuilt after every
-       repaint since paint() replaces the DOM the previous observer was
-       watching.
-       Threshold is fraction of the *video's own* area, not the viewport's —
-       a portrait clip taller than the window can never clear something like
-       0.6, so this stays low enough that "mostly on screen" is enough to
-       start it, the same bar a real feed uses. */
+    /* Static posters load just ahead of the scroll position. Actual video
+       data and playback start only once a visible clip crosses the threshold.
+       Rebuild both observers when paint() replaces the feed. */
     let io = null;
+    let posterIO = null;
     const wireAutoplay = () => {
       io?.disconnect();
+      posterIO?.disconnect();
       const vids = [...view.querySelectorAll('video')];
       if (!vids.length) return;
+      posterIO = warmPosters(vids, root);
       io = new IntersectionObserver(
         (entries) => {
           entries.forEach((en) => {
             const v = en.target;
             const auto = v.dataset.autoplay !== undefined;
-            if (en.isIntersecting) {
-              capturePoster(v);
+            if (en.isIntersecting && en.intersectionRatio >= 0.2) {
+              loadVideo(v);
               if (auto) v.play().catch(() => {});
             } else if (auto || !v.paused) {
               v.pause();
@@ -1927,3 +1920,4 @@ export const SYSTEM_ORDER = ['safari', 'notes', 'feed', 'files', 'journal', 'mai
 export const DOCK_ORDER = ['safari', 'mail', 'settings'];
 export { svg, art, field, esc, ART_RADIO, PLAY_ICON, PAUSE_ICON, ICON_SKIP_NEXT };
 export { radioAudio, radioToggle, radioNext, setRadioVolume, nowPlayingStation, loadStationArt } from './radio.js';
+
